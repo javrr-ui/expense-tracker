@@ -12,23 +12,16 @@ Actualmente soporta:
 - **DiDi Préstamos** – ver sección abajo
 - **Banamex** – compras con tarjeta y depósitos SPEI (`notificaciones@banamex.com`)
 
-## DiDi Préstamos (parser)
+## DiDi Card vs DiDi Préstamos
 
-Senders enrutados a `DidiParser`: `noreply@didiglobal.com`, `DiDi@mx.didiglobal.com`.
+Mismo `DidiParser`, producto por **From / asunto / cuerpo** (no mezclar merchants).
 
-### Soportado
+| Producto | Senders típicos | Soportado | Ignorado |
+| --- | --- | --- | --- |
+| **DiDi Préstamos** | `noreply@didiglobal.com`, display *DiDi Préstamos* | Pago cuota (`Pago recibido` + `Recibimos tu pago…`) → expense `DiDi Préstamos`; depósito **con** `monto del préstamo` → income | Depósito sin principal; reminders; estado de cuenta; mkt |
+| **DiDi Card** | `DiDi@mx.didiglobal.com`, display *DiDi Card* | Pago de tarjeta confirmado (fixture propuesto en tests; confirmar sample) → expense `DiDi Card` | Estado de cuenta, reminders, mkt — **nunca** merchant `DiDi Préstamos` |
 
-| Tipo | Señales | Resultado |
-| --- | --- | --- |
-| Pago de cuota | Asunto `Pago recibido` + cuerpo `Recibimos tu pago de MXN$…` y `vence el YYYY-MM-DD` | **expense** (`DiDi Préstamos`), reference = siguiente vencimiento |
-| Depósito con principal | Asunto de depósito + cuerpo con `monto del préstamo MXN$…` | **income** con ese monto |
-
-### Ignorado (skip)
-
-- Depósito **sin** monto principal (solo cuotas / fechas de pago)
-- Estado de cuenta, Invitación Reembolso, recordatorios (`Recuerda…`, vencido), marketing DiDi Card / promos
-
-Fixtures: `tests/test_didi_parser.py` (sin Gmail live). Idempotencia por `email_id`: `tests/test_sync_idempotency.py`.
+Fixtures: `tests/test_didi_parser.py`. Idempotencia: `tests/test_sync_idempotency.py`.
 
 ## Soporte futuro para más bancos
 

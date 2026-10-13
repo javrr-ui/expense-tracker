@@ -111,3 +111,96 @@ def test_slash_next_due_normalized():
     )
     assert tx is not None
     assert tx.reference == "2026-01-13"
+
+
+# --- #49 DiDi Card vs Préstamos ---
+
+
+CARD_FROM = "DiDi Card <DiDi@mx.didiglobal.com>"
+LOAN_FROM = "DiDi Préstamos <noreply@didiglobal.com>"
+
+# Proposed AC2 wording (pending Javier sample confirmation)
+CARD_PAYMENT_BODY = (
+    "Hola: Recibimos tu pago de MXN$1,250.00 a tu tarjeta DiDi. "
+    "Gracias por usar DiDi Card."
+)
+
+
+def test_card_statement_does_not_create_loan_tx():
+    parser = DidiParser()
+    tx = parser.parse(
+        {
+            "from": CARD_FROM,
+            "subject": "Tu último estado de cuenta está disponible",
+            "body_plain": "Consulta tu estado de cuenta DiDi Card MXN$500.00",
+            "date": DATE_HEADER,
+        },
+        "card-stmt-1",
+    )
+    assert tx is None
+
+
+def test_card_reminder_does_not_create_loan_tx():
+    parser = DidiParser()
+    tx = parser.parse(
+        {
+            "from": CARD_FROM,
+            "subject": "Recuerda realizar tu pago",
+            "body_plain": PAYMENT_BODY,
+            "date": DATE_HEADER,
+        },
+        "card-rem-1",
+    )
+    assert tx is None
+
+
+def test_card_from_with_loan_body_does_not_create_prestamos_tx():
+    """AC3: Card From must not emit DiDi Préstamos merchant."""
+    parser = DidiParser()
+    tx = parser.parse(
+        {
+            "from": CARD_FROM,
+            "subject": "Pago recibido",
+            "body_plain": PAYMENT_BODY,
+            "date": DATE_HEADER,
+        },
+        "card-confused-1",
+    )
+    if tx is not None:
+        assert tx.merchant != "DiDi Préstamos"
+        assert tx.merchant == "DiDi Card"
+
+
+def test_loan_payment_keeps_prestamos_merchant():
+    parser = DidiParser()
+    tx = parser.parse(
+        {
+            "from": LOAN_FROM,
+            "subject": "Pago recibido",
+            "body_plain": PAYMENT_BODY,
+            "date": DATE_HEADER,
+        },
+        "loan-pago-1",
+    )
+    assert tx is not None
+    assert tx.merchant == "DiDi Préstamos"
+    assert tx.type == "expense"
+
+
+def test_proposed_card_payment_fixture_ac2():
+    """AC2 proposed fixture — Javier should confirm wording before merge."""
+    parser = DidiParser()
+    tx = parser.parse(
+        {
+            "from": CARD_FROM,
+            "subject": "Pago a tu tarjeta",
+            "body_plain": CARD_PAYMENT_BODY,
+            "date": DATE_HEADER,
+        },
+        "card-pay-1",
+    )
+    assert tx is not None
+    assert tx.merchant == "DiDi Card"
+    assert tx.type == "expense"
+    assert tx.amount == 1250.0
+    assert "Préstamos" not in tx.description
