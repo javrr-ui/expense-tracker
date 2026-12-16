@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import datetime, time
 from pathlib import Path
@@ -27,6 +28,18 @@ from models.transaction import Transaction
 
 logger = logging.getLogger("expense_tracker")
 STATEMENTS_DIR = Path("data/statements")
+# "Nu_2022-09-24.pdf", attached to emails whose subject may not mention it.
+STATEMENT_FILENAME = re.compile(r"^nu(?:bank)?_\d{4}-\d{2}-\d{2}\.pdf$", re.IGNORECASE)
+
+
+def is_statement_attachment(subject: str, filename: str, data: bytes) -> bool:
+    """Tell statements apart from contracts and other attached PDFs."""
+    if STATEMENT_FILENAME.match(filename.strip()):
+        return True
+    blob = f"{subject} {filename}".lower()
+    if any(token in blob for token in ("estado de cuenta", "statement", "corte")):
+        return True
+    return _pdf_is_encrypted(data)
 
 
 class StatementService:
@@ -64,6 +77,9 @@ class StatementService:
             session.add(statement)
             session.flush()
             self._parse_row(session, statement, data, password or account.statement_password)
+            if statement.status == "duplicate":
+                stored.unlink(missing_ok=True)
+                raise ValueError(statement.error)
             session.add(statement)
             session.flush()
             return self._to_read(statement)
@@ -224,15 +240,7 @@ class StatementService:
         subject: str = "",
     ) -> StatementRead | None:
         """Store a Gmail PDF attachment as a statement when it looks like one."""
-        if not data:
-            return None
-        blob = f"{subject} {filename}".lower()
-        looks_like_statement = any(
-            token in blob
-            for token in ("estado de cuenta", "statement", "corte")
-        )
-        encrypted = _pdf_is_encrypted(data)
-        if not looks_like_statement and not encrypted:
+        if not data or not is_statement_attachment(subject, filename, data):
             return None
 
         with self.db.session() as session:
@@ -256,6 +264,12 @@ class StatementService:
             session.add(statement)
             session.flush()
             self._parse_row(session, statement, data, account.statement_password)
+            if statement.status == "duplicate":
+                # Payment reminders attach the same statement again.
+                result = self._to_read(statement)
+                stored.unlink(missing_ok=True)
+                session.delete(statement)
+                return result
             session.add(statement)
             session.flush()
             logger.info(
@@ -290,6 +304,11 @@ class StatementService:
             statement.raw_text = text[:50000]
             return
 
+        if self._period_already_imported(session, statement, parsed.period_end):
+            statement.status = "duplicate"
+            statement.error = "Ya está importado el estado de cuenta de ese periodo"
+            return
+
         statement.raw_text = parsed.raw_text[:50000] if parsed.raw_text else text[:50000]
         statement.period_start = parsed.period_start
         statement.period_end = parsed.period_end
@@ -317,6 +336,20 @@ class StatementService:
 
         self._import_lines(session, statement, parsed.lines)
         recompute_balance(session, statement.account_id)
+
+    @staticmethod
+    def _period_already_imported(session, statement: Statement, period_end) -> bool:
+        if period_end is None:
+            return False
+        other = session.exec(
+            select(Statement).where(
+                Statement.account_id == statement.account_id,
+                Statement.id != statement.id,
+                Statement.period_end == period_end,
+                Statement.status == "parsed",
+            )
+        ).first()
+        return other is not None
 
     @staticmethod
     def _is_latest_statement(session, statement: Statement) -> bool:

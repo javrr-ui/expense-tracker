@@ -22,7 +22,7 @@ from core.fetch_emails import (
     save_email_body,
 )
 from core.parsers.parser_helper import ParserHelper
-from core.services.statement_service import StatementService
+from core.services.statement_service import StatementService, is_statement_attachment
 from core.services.transaction_service import TransactionService
 from core.timezone import parse_email_date
 from database.database import Database
@@ -119,13 +119,18 @@ class EmailSync:
 
         settled = True
         if parser.bank_name == SupportedBanks.NUBANK:
+            subject = parser._decode_subject(  # pylint: disable=protected-access
+                content.get("subject", "")
+            )
             for filename, data in extract_pdf_attachments(message):
+                if not is_statement_attachment(subject, filename, data):
+                    continue
                 statement = self.statements.ingest_from_email(
                     email_id=email_id,
                     filename=filename,
                     data=data,
                     bank_name=SupportedBanks.NUBANK,
-                    subject=content.get("subject", ""),
+                    subject=subject,
                 )
                 # Not stored, maybe because its account does not exist yet.
                 settled = settled and statement is not None
