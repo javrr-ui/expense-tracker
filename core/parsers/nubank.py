@@ -14,6 +14,7 @@ import re
 from datetime import datetime
 
 from constants.banks import SupportedBanks
+from core.timezone import parse_email_date
 from models.transaction import TransactionCreate
 
 from .base_parser import BaseBankParser
@@ -130,7 +131,7 @@ class NubankParser(BaseBankParser):
             amount_str = amount_match.group(1).replace(",", "")
             amount = float(amount_str)
 
-        datetime_obj = self.parse_email_date(date)
+        datetime_obj = parse_email_date(date)
         if datetime_obj is None:
             return None
 
@@ -158,7 +159,7 @@ class NubankParser(BaseBankParser):
             amount_str = amount_match.group(1).replace(",", "")
             amount = float(amount_str)
 
-        datetime_obj = self.parse_email_date(date)
+        datetime_obj = parse_email_date(date)
         if datetime_obj is None:
             return None
 
@@ -209,38 +210,6 @@ class NubankParser(BaseBankParser):
 
         # Now parse safely
         return datetime.strptime(english_datetime_str, "%d/%b/%Y %H:%M")
-
-    def parse_email_date(self, date_str: str) -> datetime | None:
-        """Parse the email Date header into a timezone-naive datetime object.
-
-        Handles common Gmail Date header formats.
-
-        Args:
-            date_str: Raw Date header string from the email
-
-        Returns:
-            Parsed datetime (timezone-naive) or None if parsing fails
-        """
-        date_str = date_str.strip()
-
-        # List of possible format
-        formats = [
-            "%a, %d %b %Y %H:%M:%S %z (%Z)",  # With (UTC)
-            "%a, %d %b %Y %H:%M:%S %z",  # With +0000 but no (UTC)
-            "%a, %d %b %Y %H:%M:%S",  # Naive (no timezone) - fallback
-        ]
-
-        for fmt in formats:
-            try:
-                dt = datetime.strptime(date_str, fmt)
-                if dt.tzinfo is not None:
-                    dt = dt.replace(tzinfo=None)
-                return dt
-            except ValueError:
-                continue
-
-        logger.error("Failed to parse date: %s", date_str)
-        return None
 
     def __str__(self):
         return "NubankParser(SPEI transfers & credit card payments)"

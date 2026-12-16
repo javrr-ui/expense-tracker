@@ -22,3 +22,8 @@ def test_outgoing_transfer_date_formats(printed):
     tx = _parse(NubankParser.SPEI_OUTGOING_SUBJECT, body)
     assert (tx.amount, tx.type) == (1402.0, "expense")
     assert tx.date == datetime(2026, 6, 5, 8, 55)
+
+
+def test_reception_uses_central_mexico_time():
+    tx = _parse(NubankParser.SPEI_RECEPTION_SUBJECT, "Recibiste $50.00")
+    assert (tx.amount, tx.date) == (50.0, datetime(2026, 5, 29, 8, 55))

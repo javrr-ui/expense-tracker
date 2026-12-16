@@ -16,6 +16,7 @@ from sqlmodel import Session, col, desc, select
 
 from constants.account_types import is_liability_type
 from core.services.transaction_kind import infer_kind
+from core.timezone import local_now
 from models.account import Account
 from models.account_type import AccountType
 from models.balance_snapshot import BalanceSnapshot
@@ -78,7 +79,7 @@ def recompute_balance(session: Session, account_id: int | None) -> None:
     anchor = get_anchor(session, account)
     if anchor is None:
         # Legacy account without snapshots: what it shows today is the base.
-        account.last_snapshot_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        account.last_snapshot_at = local_now()
         anchor = BalanceSnapshot(
             account_id=account_id,
             amount=account.current_balance,

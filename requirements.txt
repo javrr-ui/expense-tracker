@@ -11,3 +11,4 @@ sqlmodel
 fastapi[standard]
 pypdf
 pdfplumber
+tzdata

@@ -19,6 +19,7 @@ from dateutil.parser import parse as date_parser
 
 from constants.banks import SupportedBanks
 from core.parsers.base_parser import BaseBankParser
+from core.timezone import parse_email_date
 from models.transaction import TransactionCreate
 
 logger = logging.getLogger("expense_tracker")
@@ -83,7 +84,7 @@ class DidiParser(BaseBankParser):
         return TransactionCreate(
             bank_name=self.bank_name,
             email_id=email_id,
-            date=self._parse_email_date(date_header),
+            date=parse_email_date(date_header),
             amount=amount,
             description=description,
             merchant="DiDi Préstamos",
@@ -104,7 +105,7 @@ class DidiParser(BaseBankParser):
         return TransactionCreate(
             bank_name=self.bank_name,
             email_id=email_id,
-            date=self._parse_email_date(date_header),
+            date=parse_email_date(date_header),
             amount=principal,
             description="Depósito de préstamo DiDi",
             merchant="DiDi Préstamos",
@@ -156,19 +157,6 @@ class DidiParser(BaseBankParser):
             day, month, year = match.group(1).split("/")
             return f"{year}-{month.zfill(2)}-{day.zfill(2)}"
         return None
-
-    @staticmethod
-    def _parse_email_date(date_str: str) -> datetime | None:
-        if not date_str:
-            return None
-        try:
-            parsed = date_parser(date_str)
-            if parsed.tzinfo is not None:
-                parsed = parsed.replace(tzinfo=None)
-            return parsed
-        except (ValueError, TypeError, OverflowError) as exc:
-            logger.error("Failed to parse DiDi date %s: %s", date_str, exc)
-            return None
 
     def __str__(self) -> str:
         return "DidiParser(loan payments)"
