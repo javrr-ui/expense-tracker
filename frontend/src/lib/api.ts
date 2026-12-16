@@ -92,7 +92,15 @@ export async function deleteTransaction(id: number): Promise<void> {
   await request(`/transactions/${id}`, { method: 'DELETE' })
 }
 
-export async function syncEmails(): Promise<{ status: string }> {
+export interface SyncResult {
+  status: string
+  new: number
+  skipped: number
+  ignored: number
+  failed: number
+}
+
+export async function syncEmails(): Promise<SyncResult> {
   return request('/sync', { method: 'POST' })
 }
 

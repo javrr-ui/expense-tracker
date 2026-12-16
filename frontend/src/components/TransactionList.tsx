@@ -92,7 +92,11 @@ export default function TransactionList() {
 
   const syncMutation = useMutation({
     mutationFn: syncEmails,
-    onSuccess: () => {
+    // Also after an error: what was imported before it is kept.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['budgets'] })
+      queryClient.invalidateQueries({ queryKey: ['account'] })
+      queryClient.invalidateQueries({ queryKey: ['statements'] })
       queryClient.invalidateQueries({ queryKey: ['transactions'] })
       queryClient.invalidateQueries({ queryKey: ['category-stats'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
@@ -178,6 +182,22 @@ export default function TransactionList() {
           </button>
         </div>
       </div>
+
+      {syncMutation.isError ? (
+        <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
+          {syncMutation.error.message}
+        </p>
+      ) : null}
+      {syncMutation.data ? (
+        <p role="status" className="text-sm text-gray-700 bg-gray-50 border border-gray-200 rounded-lg px-4 py-3">
+          {syncMutation.data.new === 1
+            ? '1 transacción nueva.'
+            : `${syncMutation.data.new} transacciones nuevas.`}
+          {syncMutation.data.failed > 0
+            ? ` Correos que no se pudieron leer: ${syncMutation.data.failed}. Se reintentarán en la próxima sincronización.`
+            : ''}
+        </p>
+      ) : null}
 
       {showForm ? <TransactionForm onClose={() => setShowForm(false)} /> : null}
 
