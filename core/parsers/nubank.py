@@ -90,7 +90,7 @@ class NubankParser(BaseBankParser):
             amount_str = amount_match.group(1).replace(",", "")
             amount = float(amount_str)
 
-        date_pattern = r"Fecha\s*:\s*(\d{1,2}/[A-Z]{3}/\d{4})"
+        date_pattern = r"Fecha\s*:\s*(\d{1,2}/(?:[A-Z]{3}|\d{1,2})/\d{4})"
         time_pattern = r"Hora\s*:\s*(\d{1,2}:\d{2})"
 
         date_match = re.search(date_pattern, body_html)
@@ -174,12 +174,13 @@ class NubankParser(BaseBankParser):
         )
 
     def parse_nubank_datetime(self, datetime_str):
-        """Convert NuBank-specific date format (DD/MMM/YYYY HH:MM) to datetime object.
+        """Convert NuBank-specific date format to datetime object.
 
-        NuBank uses Spanish month abbreviations in uppercase (e.g., 15/ENE/2026).
+        The month is a Spanish abbreviation (15/ENE/2026) or, in newer emails,
+        a number (29/05/2026).
 
         Args:
-            datetime_str: String in format "DD/MMM/YYYY HH:MM"
+            datetime_str: String in format "DD/MMM/YYYY HH:MM" or "DD/MM/YYYY HH:MM"
 
         Returns:
             Parsed datetime object
@@ -191,6 +192,9 @@ class NubankParser(BaseBankParser):
 
         # Split date: day/month/year
         day, month_es, year = date_part.split("/")
+
+        if month_es.isdigit():
+            return datetime.strptime(datetime_str.strip(), "%d/%m/%Y %H:%M")
 
         # Convert Spanish month to English
         month_en = SPANISH_TO_ENGLISH_MONTH.get(month_es.upper())

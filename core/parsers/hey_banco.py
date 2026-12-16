@@ -11,6 +11,7 @@ It handles:
 - Filtering out irrelevant or failed transaction notifications
 """
 
+import html
 import logging
 import re
 from datetime import datetime
@@ -24,6 +25,15 @@ from models.transaction import TransactionCreate
 from core.parsers.base_parser import BaseBankParser
 
 logger = logging.getLogger("expense_tracker")
+
+
+def _plain_text(body: str) -> str:
+    """Strip tags, entities and repeated whitespace from an email body."""
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", body))).strip()
+
+
+def _to_amount(value: str) -> float:
+    return float(value.replace(",", ""))
 
 
 class HeyBancoParser(BaseBankParser):
@@ -67,10 +77,11 @@ class HeyBancoParser(BaseBankParser):
         return None
 
     def _parse_spei_reception(self, text, email_id) -> TransactionCreate | None:
-        """Parse an outgoing SPEI transfer notification."""
+        """Parse an incoming SPEI transfer notification."""
         amount = 0.0
         description = ""
         datetime_obj = None
+        plain = _plain_text(text)
 
         amount_match = re.search(
             r"Cantidad\s*<br\s*/?>\s*<span\b[^>]*>([0-9]+(?:\.[0-9]+)?)</span>", text
@@ -78,12 +89,22 @@ class HeyBancoParser(BaseBankParser):
 
         if amount_match:
             amount = float(amount_match.group(1).replace(",", ""))
+        else:
+            amount_match = re.search(r"Cantidad\s*:?\s*\$?\s*([\d,]*\.\d{2})", plain)
+            if amount_match:
+                amount = _to_amount(amount_match.group(1))
 
         description_match = re.search(
             r"Concepto\s+pago\s*:\s*<br\s*/?>\s*<span\b[^>]*>([^<]+)</span>", text
         )
         if description_match:
             description = description_match.group(1)
+        else:
+            description_match = re.search(
+                r"Concepto(?:\s+pago)?\s*:\s*(.*?)\s*Referencia\s*:", plain
+            )
+            if description_match:
+                description = description_match.group(1)
 
         date_match = re.search(
             r"Fecha\s+de\s+aplicaci[oó&oacute;]+n\s*:\s*<br\s*/?>\s*<span\b[^>]*>([^<]+)</span>",
@@ -99,6 +120,19 @@ class HeyBancoParser(BaseBankParser):
 
             except ValueError as e:
                 logger.error("Failed to parse date: %s -> %s", date_str, e)
+
+        if datetime_obj is None:
+            # The hour is already 24h even when followed by "PM" ("15:03:00 PM").
+            date_match = re.search(
+                r"Fecha\s+(?:y\s+hora\s+)?de\s+aplicaci[oó]n\s*:\s*"
+                r"(\d{1,2}(?:/\d{1,2}/| [A-Za-z]{3} )\d{4} \d{1,2}:\d{2}:\d{2})",
+                plain,
+            )
+            if date_match:
+                try:
+                    datetime_obj = date_parser(date_match.group(1), dayfirst=True)
+                except (ValueError, TypeError, OverflowError) as e:
+                    logger.error("Failed to parse date: %s -> %s", date_match.group(1), e)
 
         return TransactionCreate(
             bank_name=self.bank_name,
@@ -118,7 +152,7 @@ class HeyBancoParser(BaseBankParser):
         description = ""
         datetime_obj = None
 
-        amount_match = re.search(r"\$\s*([\d,]+\.?\d*)", text)
+        amount_match = re.search(r"\$\s*(\d[\d,]*\.?\d*|\.\d+)", text)
         if amount_match:
             try:
                 amount = float(amount_match.group(1).replace(",", ""))
@@ -135,7 +169,7 @@ class HeyBancoParser(BaseBankParser):
             description = description_match.group(1).strip()
 
         date_match = re.search(
-            r"Fecha\s+de\s+solicita.*?<\s*span[^>]*>\s*(.+?)\s*</span>",
+            r"Fecha\s+de\s+solicit(?:a|ud)\b.*?<\s*span[^>]*>\s*(.+?)\s*</span>",
             text,
             re.IGNORECASE | re.DOTALL,
         )
@@ -199,7 +233,7 @@ class HeyBancoParser(BaseBankParser):
         datetime_obj = None
 
         amount_match = re.search(
-            r"Monto:[\s\S]*?\$\s*<span>([\d,]+\.\d{2})</span>",
+            r"Monto:[\s\S]*?\$\s*<span>([\d,]*\.\d{2})</span>",
             text,
             re.IGNORECASE | re.DOTALL,
         )
@@ -219,7 +253,7 @@ class HeyBancoParser(BaseBankParser):
             description = description_match.group(1).strip()
 
         date_match = re.search(
-            r"Fecha\s+de\s+solicita.*?<\s*span[^>]*>\s*(.+?)\s*</span>",
+            r"Fecha\s+de\s+solicit(?:a|ud)\b.*?<\s*span[^>]*>\s*(.+?)\s*</span>",
             text,
             re.IGNORECASE | re.DOTALL,
         )
@@ -282,9 +316,14 @@ class HeyBancoParser(BaseBankParser):
         description = ""
         datetime_obj = None
         transaction_type = ""
+        plain = _plain_text(text)
 
-        if self.is_transaction_not_valid_or_email_not_supported(text):
+        if self.is_transaction_not_valid_or_email_not_supported(plain):
             return None
+
+        # Some incoming transfers were sent under the generic alerts subject.
+        if "Recibiste una transferencia nacional SPEI" in plain:
+            return self._parse_spei_reception(text, email_id)
 
         amount_match = re.search(
             r"Cantidad:[\s\S]*?<h4[^>]*>\s*\$?([\d,]+\.\d{2})\s*</h4>", text
@@ -295,18 +334,33 @@ class HeyBancoParser(BaseBankParser):
             except ValueError:
                 logger.error("Failed to parse amount: %s", amount_match.group(1))
                 return None
+        else:
+            # Template used until late 2024.
+            amount_match = re.search(r"Monto de compra\s*\$\s*([\d,]*\.\d{2})", plain)
+            if amount_match:
+                amount = _to_amount(amount_match.group(1))
 
         description_match = re.search(
             r"Comercio:[\s\S]*?<h4[^>]*>\s*([^<]+?)\s*</h4>", text
         )
         if description_match:
             description = description_match.group(1).strip()
+        else:
+            description_match = re.search(
+                r"Comercio en donde se hizo la compra\s+(.*?)\s*Monto de compra", plain
+            )
+            if description_match:
+                description = description_match.group(1)
 
         date_match = re.search(
             r"Fecha y hora de la transacci&oacute;n:[\s\S]*?<h4[^>]*>\s*"
             r"(\d{1,2}/\d{1,2}/\d{4}\s*-\s*\d{2}:\d{2}\s*hrs)"
             r"\s*</h4>",
             text,
+        ) or re.search(
+            r"Fecha y hora de la transacción\s*:?\s*"
+            r"(\d{1,2}/\d{1,2}/\d{4}\s*-\s*\d{2}:\d{2}\s*hrs)",
+            plain,
         )
         if date_match:
             date_str = date_match.group(1)
@@ -319,9 +373,9 @@ class HeyBancoParser(BaseBankParser):
         card_type_match = re.search(
             r"con tu <b>(Credito|Debito|Crédito|Débito|Cr&eacute;dito|D&eacute;bito)</b>",
             text,
-        )
+        ) or re.search(r"con tu Tarjeta de (Cr[eé]dito|D[eé]bito)", plain)
         if card_type_match:
-            card = unidecode(card_type_match.group(1).strip().lower())
+            card = unidecode(html.unescape(card_type_match.group(1)).strip().lower())
 
             if card == "debito":
                 transaction_type = "debit_card_purchase"
@@ -343,7 +397,7 @@ class HeyBancoParser(BaseBankParser):
     def is_transaction_not_valid_or_email_not_supported(self, text: str) -> bool:
         """Filter out failed, blocked, or irrelevant notifications."""
         rejected_match = re.search(
-            r"La compra que realizaste fue rechazada por Fondos Insuficientes", text
+            r"La compra que realizaste fue rechazada por", text
         )
         if rejected_match:
             return True
@@ -370,19 +424,13 @@ class HeyBancoParser(BaseBankParser):
         if national_transfer_failed_match:
             return True
 
-        invalid_cvv_match = re.search(
-            r"La compra que realizaste fue rechazada por CVV Inválido", text
-        )
-        if invalid_cvv_match:
-            return True
-
         virtual_card_expired_match = re.search(
             r"Tu tarjeta virtual tiene nueva fecha de vencimiento", text
         )
         if virtual_card_expired_match:
             return True
 
-        renewal_notice_match = re.search(r"Tu fecha de vencimiento se renovará", text)
+        renewal_notice_match = re.search(r"Tu fecha de vencimiento se renovará|Conoce tu nueva fecha de vencimiento", text)
         if renewal_notice_match:
             return True
 
