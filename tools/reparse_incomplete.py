@@ -124,6 +124,8 @@ def reparse(apply: bool) -> None:
             tx.date = result.date
             if not (tx.description or "").strip():
                 tx.description = result.description
+                # The kind was guessed without a description.
+                tx.kind = None
             tx.kind = infer_kind(tx)
             categorizer.apply_to_transaction(session, tx)
             session.add(tx)
