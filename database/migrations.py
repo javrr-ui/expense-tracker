@@ -41,6 +41,7 @@ TRANSACTION_COLUMNS = {
     "account_id": "INTEGER",
     "source": "VARCHAR(16) DEFAULT 'email'",
     "balance_applied": "BOOLEAN DEFAULT 0",
+    "statement_id": "INTEGER",
     "excluded_from_budget": "BOOLEAN DEFAULT 0",
     "reimbursable": "BOOLEAN DEFAULT 0",
     "currency": "VARCHAR(3) DEFAULT 'MXN'",

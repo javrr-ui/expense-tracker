@@ -34,6 +34,10 @@ def match_score(statement_tx: Transaction, ledger_tx: Transaction) -> int:
     """Higher is better. Negative means no match."""
     if abs(float(statement_tx.amount) - float(ledger_tx.amount)) >= 0.02:
         return -1
+    # Card payments may be income on one side and expense on the other.
+    is_payment = "payment" in {statement_tx.kind, ledger_tx.kind}
+    if statement_tx.type != ledger_tx.type and not is_payment:
+        return -1
     stmt_day = _tx_date(statement_tx)
     led_day = _tx_date(ledger_tx)
     if stmt_day is None or led_day is None:

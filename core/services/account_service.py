@@ -21,7 +21,9 @@ from constants.account_types import (
 )
 from constants.banks import BANK_DISPLAY_NAMES, SupportedBanks, bank_display_name
 from constants.payment_frequency import PAYMENT_FREQUENCY_LABELS
+from core.services.balance_delta import INITIAL_BALANCE_NOTE, recompute_balance
 from core.services.payment_schedule import upcoming_payment_dates
+from core.timezone import local_now, to_local
 from database.database import Database
 from models.account import (
     Account,
@@ -120,7 +122,7 @@ class AccountService:
         with self.db.session() as session:
             account_type = self._get_account_type(session, data.account_type)
             bank = self._get_or_create_bank(session, data.bank_name)
-            now = utc_now()
+            now = local_now()
             account = Account(
                 bank_id=bank.id,  # type: ignore[arg-type]
                 name=data.name,
@@ -141,8 +143,6 @@ class AccountService:
                 recurrence_anchor=data.recurrence_anchor,
                 recurrence_end=data.recurrence_end,
                 remaining_payments=data.remaining_payments,
-                created_at=now,
-                updated_at=now,
             )
             session.add(account)
             try:
@@ -155,7 +155,7 @@ class AccountService:
                 amount=data.current_balance,
                 as_of=now,
                 source="manual",
-                note="Saldo inicial",
+                note=INITIAL_BALANCE_NOTE,
             )
             session.add(snapshot)
             session.flush()
@@ -194,12 +194,11 @@ class AccountService:
                 session.flush()
             except IntegrityError as exc:
                 raise ValueError("Ya existe una cuenta con ese nombre o número") from exc
+            recompute_balance(session, account_id)
             return self._detail_from_session(session, account_id)
 
     def set_balance(self, account_id: int, data: BalanceUpdate) -> AccountDetail:
-        as_of = data.as_of or utc_now()
-        if as_of.tzinfo is not None:
-            as_of = as_of.replace(tzinfo=None)
+        as_of = to_local(data.as_of) if data.as_of else local_now()
 
         with self.db.session() as session:
             account = session.get(Account, account_id)
@@ -219,7 +218,7 @@ class AccountService:
                     note=data.note,
                 )
             )
-            session.flush()
+            recompute_balance(session, account_id)
             logger.info(
                 "Balance snapshot [account %s] amount=%s as_of=%s",
                 account_id,

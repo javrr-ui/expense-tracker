@@ -29,7 +29,7 @@ from datetime import datetime
 from constants.banks import SupportedBanks
 from models.transaction import TransactionCreate
 
-from core.parsers.base_parser import BaseBankParser
+from core.parsers.base_parser import BaseBankParser, plain_text
 
 logger = logging.getLogger("expense_tracker")
 
@@ -88,6 +88,41 @@ class BanorteParser(BaseBankParser):
 
         return None
 
+    def _parse_sent_notification(self, plain: str, email_id: str) -> TransactionCreate:
+        """Parse the "Enviaste $..." template used since July 2026."""
+        amount = 0.0
+        datetime_obj = None
+
+        amount_match = re.search(r"Enviaste\s*\$\s*([\d,]*\.\d{2})", plain)
+        if amount_match:
+            amount = float(amount_match.group(1).replace(",", ""))
+
+        date_match = re.search(
+            r"Fecha y hora:\s*(\d{1,2})/([A-Za-z]{3})/(\d{4}) a las (\d{1,2}:\d{2}:\d{2})",
+            plain,
+        )
+        if date_match:
+            day, month_es, year, time = date_match.groups()
+            month_en = SPANISH_TO_ENGLISH_MONTH.get(month_es.lower())
+            try:
+                datetime_obj = datetime.strptime(
+                    f"{day} {month_en} {year} {time}", "%d %b %Y %H:%M:%S"
+                )
+            except ValueError as e:
+                logger.error("Error parsing date '%s': %s", date_match.group(0), e)
+
+        return TransactionCreate(
+            bank_name=self.bank_name,
+            email_id=email_id,
+            date=datetime_obj,
+            amount=amount,
+            description=self.SPEI_OUTGOING,
+            merchant=None,
+            reference=None,
+            status="",
+            type="expense",
+        )
+
     def _parse_outgoing_transfer(self, text, email_id) -> TransactionCreate | None:
         """
         Parse an outgoing SPEI transfer from the email body.
@@ -103,6 +138,10 @@ class BanorteParser(BaseBankParser):
             TransactionCreate object if all required fields are parsed successfully,
             otherwise None.
         """
+        plain = plain_text(text)
+        if "Enviaste" in plain:
+            return self._parse_sent_notification(plain, email_id)
+
         amount = 0.0
         description = ""
         time = "00:00:00"

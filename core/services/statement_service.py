@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import datetime, time
 from pathlib import Path
@@ -13,6 +14,7 @@ from constants.account_types import AccountTypeName
 from constants.banks import SupportedBanks
 from core.parsers.statements.base import StatementPasswordError, extract_pdf_text, save_pdf
 from core.parsers.statements.nubank import parse_nu_statement_text
+from core.services.balance_delta import get_anchor, recompute_balance, statement_can_anchor
 from core.services.reconcile import ledger_window, match_score, pair_matches, should_enrich_description
 from core.services.transaction_kind import infer_kind
 from database.database import Database
@@ -20,11 +22,24 @@ from models.account import Account
 from models.account_type import AccountType
 from models.balance_snapshot import BalanceSnapshot
 from models.bank import Bank
+from models.deleted_email import DeletedEmail
 from models.statement import Statement, StatementRead
 from models.transaction import Transaction
 
 logger = logging.getLogger("expense_tracker")
 STATEMENTS_DIR = Path("data/statements")
+# "Nu_2022-09-24.pdf", attached to emails whose subject may not mention it.
+STATEMENT_FILENAME = re.compile(r"^nu(?:bank)?_\d{4}-\d{2}-\d{2}\.pdf$", re.IGNORECASE)
+
+
+def is_statement_attachment(subject: str, filename: str, data: bytes) -> bool:
+    """Tell statements apart from contracts and other attached PDFs."""
+    if STATEMENT_FILENAME.match(filename.strip()):
+        return True
+    blob = f"{subject} {filename}".lower()
+    if any(token in blob for token in ("estado de cuenta", "statement", "corte")):
+        return True
+    return _pdf_is_encrypted(data)
 
 
 class StatementService:
@@ -62,6 +77,9 @@ class StatementService:
             session.add(statement)
             session.flush()
             self._parse_row(session, statement, data, password or account.statement_password)
+            if statement.status == "duplicate":
+                stored.unlink(missing_ok=True)
+                raise ValueError(statement.error)
             session.add(statement)
             session.flush()
             return self._to_read(statement)
@@ -166,12 +184,20 @@ class StatementService:
                     led.kind = stmt.kind
                 if stmt.kind == "payment" and led.kind in {None, "purchase", "transfer"}:
                     led.kind = "payment"
+                elif stmt.kind == "purchase" and led.kind == "transfer":
+                    # Keep it as spending: the statement has the real concept.
+                    led.kind = "purchase"
+                if stmt.category_locked and not led.category_locked:
+                    led.category_id = stmt.category_id
+                    led.subcategory_id = stmt.subcategory_id
+                    led.category_source = stmt.category_source
+                    led.category_locked = True
                 led.notes = (led.notes + " · " if led.notes else "") + f"conciliado estado #{statement.id}"
-                stmt.balance_applied = False
+                led.statement_id = statement.id
                 session.add(led)
                 session.delete(stmt)
                 merged += 1
-            session.flush()
+            recompute_balance(session, statement.account_id)
         report = self.reconcile_report(statement_id)
         report["applied"] = True
         report["merged"] = merged
@@ -214,15 +240,7 @@ class StatementService:
         subject: str = "",
     ) -> StatementRead | None:
         """Store a Gmail PDF attachment as a statement when it looks like one."""
-        if not data:
-            return None
-        blob = f"{subject} {filename}".lower()
-        looks_like_statement = any(
-            token in blob
-            for token in ("estado de cuenta", "statement", "corte")
-        )
-        encrypted = _pdf_is_encrypted(data)
-        if not looks_like_statement and not encrypted:
+        if not data or not is_statement_attachment(subject, filename, data):
             return None
 
         with self.db.session() as session:
@@ -246,6 +264,12 @@ class StatementService:
             session.add(statement)
             session.flush()
             self._parse_row(session, statement, data, account.statement_password)
+            if statement.status == "duplicate":
+                # Payment reminders attach the same statement again.
+                result = self._to_read(statement)
+                stored.unlink(missing_ok=True)
+                session.delete(statement)
+                return result
             session.add(statement)
             session.flush()
             logger.info(
@@ -280,6 +304,11 @@ class StatementService:
             statement.raw_text = text[:50000]
             return
 
+        if self._period_already_imported(session, statement, parsed.period_end):
+            statement.status = "duplicate"
+            statement.error = "Ya está importado el estado de cuenta de ese periodo"
+            return
+
         statement.raw_text = parsed.raw_text[:50000] if parsed.raw_text else text[:50000]
         statement.period_start = parsed.period_start
         statement.period_end = parsed.period_end
@@ -292,27 +321,73 @@ class StatementService:
         statement.status = "parsed"
 
         if account is not None:
-            if parsed.minimum_payment is not None:
-                account.minimum_payment = parsed.minimum_payment
-            if parsed.due_date is not None:
-                account.due_date_day = parsed.due_date.day
+            if self._is_latest_statement(session, statement):
+                if parsed.minimum_payment is not None:
+                    account.minimum_payment = parsed.minimum_payment
+                if parsed.due_date is not None:
+                    account.due_date_day = parsed.due_date.day
             if parsed.closing_balance is not None:
-                account.current_balance = parsed.closing_balance
-                period_end = parsed.period_end or parsed.due_date or datetime.now().date()
-                account.last_snapshot_at = datetime.combine(period_end, time(23, 59, 59))
-                session.add(
-                    BalanceSnapshot(
-                        account_id=account.id,  # type: ignore[arg-type]
-                        amount=parsed.closing_balance,
-                        as_of=account.last_snapshot_at,
-                        source="statement",
-                        note=f"Estado de cuenta {statement.source_filename or ''}".strip(),
-                        statement_id=statement.id,
-                    )
-                )
+                if parsed.period_end is None:
+                    # Without a closing date the amount cannot be placed in time.
+                    statement.error = "No se detectó el periodo; el saldo no se actualizó"
+                else:
+                    self._record_closing_balance(session, account, statement)
             session.add(account)
 
         self._import_lines(session, statement, parsed.lines)
+        recompute_balance(session, statement.account_id)
+
+    @staticmethod
+    def _period_already_imported(session, statement: Statement, period_end) -> bool:
+        if period_end is None:
+            return False
+        other = session.exec(
+            select(Statement).where(
+                Statement.account_id == statement.account_id,
+                Statement.id != statement.id,
+                Statement.period_end == period_end,
+                Statement.status == "parsed",
+            )
+        ).first()
+        return other is not None
+
+    @staticmethod
+    def _is_latest_statement(session, statement: Statement) -> bool:
+        """Old statements must not overwrite the current payment details."""
+        if statement.period_end is None:
+            return False
+        newer = session.exec(
+            select(Statement).where(
+                Statement.account_id == statement.account_id,
+                Statement.id != statement.id,
+                col(Statement.period_end) > statement.period_end,
+            )
+        ).first()
+        return newer is None
+
+    @staticmethod
+    def _record_closing_balance(session, account: Account, statement: Statement) -> None:
+        """Store the closing balance and use it as the base when it is current."""
+        as_of = datetime.combine(statement.period_end, time(23, 59, 59))
+        snapshot = session.exec(
+            select(BalanceSnapshot).where(BalanceSnapshot.statement_id == statement.id)
+        ).first()
+        was_anchor = snapshot is not None and get_anchor(session, account) is snapshot
+        can_anchor = was_anchor or statement_can_anchor(session, account, as_of)
+        if snapshot is None:
+            snapshot = BalanceSnapshot(
+                account_id=account.id,  # type: ignore[arg-type]
+                amount=statement.closing_balance,
+                as_of=as_of,
+                source="statement",
+                note=f"Estado de cuenta {statement.source_filename or ''}".strip(),
+                statement_id=statement.id,
+            )
+        snapshot.amount = statement.closing_balance
+        snapshot.as_of = as_of
+        session.add(snapshot)
+        if can_anchor:
+            account.last_snapshot_at = as_of
 
     def _import_lines(self, session, statement: Statement, lines) -> None:
         account = session.get(Account, statement.account_id)
@@ -337,7 +412,7 @@ class StatementService:
         for index, line in enumerate(lines):
             external = f"stmt:{statement.id}:{index}"
             exists = session.exec(select(Transaction).where(Transaction.email_id == external)).first()
-            if exists:
+            if exists or session.get(DeletedEmail, external) is not None:
                 continue
             candidate = Transaction(
                 bank_id=account.bank_id,
@@ -365,6 +440,7 @@ class StatementService:
                     matched.description = line.description
                 if line.kind == "payment":
                     matched.kind = "payment"
+                matched.statement_id = statement.id
                 session.add(matched)
                 continue
             tx_type = "income" if line.kind == "income" else "expense"
@@ -379,6 +455,7 @@ class StatementService:
                 account_id=statement.account_id,
                 source="statement",
                 balance_applied=True,
+                statement_id=statement.id,
             )
             tx.kind = infer_kind(tx)
             session.add(tx)

@@ -15,6 +15,7 @@ Main function:
 import logging
 import os.path
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -53,8 +54,12 @@ def get_credentials(scopes=None):
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             logger.info("Refreshing expired access token")
-            creds.refresh(Request())
-        else:
+            try:
+                creds.refresh(Request())
+            except RefreshError as exc:
+                logger.warning("Saved Google session is no longer valid: %s", exc)
+                creds = None
+        if not creds or not creds.valid:
             logger.info("No valid credentials found. Opening browser for login")
             flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_FILE, scopes)
             creds = flow.run_local_server(port=0)

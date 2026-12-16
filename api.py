@@ -17,7 +17,7 @@ from core.services.category_service import CategoryService
 from core.services.statement_service import StatementService
 from core.services.transaction_service import TransactionService
 from database.database import Database
-from main import run_sync
+from main import SyncInProgressError, run_sync
 from models.category import CategoryCreate, CategoryRead, SubcategoryCreate, SubcategoryRead
 from models.budget import BudgetUpsert
 from models.statement import StatementRead
@@ -104,8 +104,19 @@ def health_check():
 @app.post("/sync")
 def sync_emails():
     """Trigger the Gmail sync process."""
-    run_sync()
-    return {"status": "ok"}
+    try:
+        result = run_sync()
+    except SyncInProgressError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "No se pudo completar la sincronización con Gmail. "
+                "Lo importado se conservó; intenta de nuevo."
+            ),
+        ) from exc
+    return {"status": "ok", **result.to_dict()}
 
 
 @app.get("/transactions", response_model=PaginatedTransactions)

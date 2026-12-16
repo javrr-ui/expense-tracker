@@ -36,9 +36,10 @@ def resolve_account(session: Session, tx: Transaction) -> Account | None:
     elif kind in {"transfer", "income"} or "debito" in blob:
         preferred = set(ASSET_ACCOUNT_TYPES)
     elif kind == "purchase":
-        if "credito" in blob:
+        # Hey Banco descriptions end with the kind of card used.
+        if "credito" in blob or "credit_card_purchase" in blob:
             preferred = {"credit_card"}
-        elif "debito" in blob:
+        elif "debito" in blob or "debit_card_purchase" in blob:
             preferred = set(ASSET_ACCOUNT_TYPES)
         else:
             preferred = set()

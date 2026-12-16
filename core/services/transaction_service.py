@@ -9,13 +9,14 @@ from sqlmodel import col, desc, func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.services.account_resolver import resolve_account
-from core.services.balance_delta import apply_if_needed, reverse_if_applied
+from core.services.balance_delta import recompute_balance
 from core.services.categorizer import Categorizer, resolve_category_ids
 from core.services.transaction_kind import VALID_KINDS, infer_kind
 from database.database import Database
 from models.account import Account
 from models.bank import Bank
 from models.category import Category
+from models.deleted_email import DeletedEmail
 from models.subcategory import Subcategory
 from models.transaction import Transaction, TransactionCategoryUpdate, TransactionCreate, TransactionUpdate
 
@@ -42,6 +43,9 @@ class TransactionService:
                     select(Transaction).where(Transaction.email_id == email_id)
                 ).first():
                     logger.info("Duplicate email_id skipped: %s", email_id)
+                    return None
+                elif session.get(DeletedEmail, email_id) is not None:
+                    logger.info("Deleted by the user, skipped: %s", email_id)
                     return None
 
                 stmt = select(Bank).where(Bank.name == transaction.bank_name)
@@ -88,7 +92,7 @@ class TransactionService:
                     matched = resolve_account(session, tx)
                     if matched is not None:
                         tx.account_id = matched.id
-                apply_if_needed(session, tx)
+                recompute_balance(session, tx.account_id)
                 session.commit()
                 session.refresh(tx)
 
@@ -119,8 +123,11 @@ class TransactionService:
             tx = session.get(Transaction, transaction_id)
             if tx is None:
                 raise LookupError("Transaction not found")
-            reverse_if_applied(session, tx)
+            account_id = tx.account_id
+            if not tx.email_id.startswith("manual:"):
+                session.merge(DeletedEmail(email_id=tx.email_id))
             session.delete(tx)
+            recompute_balance(session, account_id)
 
     def list_transactions(
         self,
@@ -249,6 +256,7 @@ class TransactionService:
             tx = session.get(Transaction, transaction_id)
             if tx is None:
                 raise LookupError("Transaction not found")
+            previous_account_id = tx.account_id
 
             if "category_id" in payload or "subcategory_id" in payload:
                 category_id, subcategory_id = resolve_category_ids(
@@ -286,8 +294,8 @@ class TransactionService:
                 if account_id is not None and session.get(Account, account_id) is None:
                     raise ValueError("Cuenta no encontrada")
                 if account_id != tx.account_id:
-                    reverse_if_applied(session, tx)
                     tx.account_id = account_id
+                    tx.statement_id = None
 
             if "excluded_from_budget" in payload:
                 tx.excluded_from_budget = bool(payload.pop("excluded_from_budget"))
@@ -296,15 +304,15 @@ class TransactionService:
             if "description" in payload and payload["description"] is not None:
                 tx.description = payload.pop("description")
             if "amount" in payload and payload["amount"] is not None:
-                reverse_if_applied(session, tx)
                 tx.amount = payload.pop("amount")
             if "date" in payload:
                 tx.date = payload.pop("date")
             if "merchant" in payload:
                 tx.merchant = payload.pop("merchant")
 
-            apply_if_needed(session, tx)
             session.add(tx)
+            for account_id in {previous_account_id, tx.account_id}:
+                recompute_balance(session, account_id)
             session.flush()
             stmt = self._join_stmt().where(Transaction.transaction_id == transaction_id)
             result = session.exec(stmt).one()

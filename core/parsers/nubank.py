@@ -14,6 +14,7 @@ import re
 from datetime import datetime
 
 from constants.banks import SupportedBanks
+from core.timezone import parse_email_date
 from models.transaction import TransactionCreate
 
 from .base_parser import BaseBankParser
@@ -90,7 +91,7 @@ class NubankParser(BaseBankParser):
             amount_str = amount_match.group(1).replace(",", "")
             amount = float(amount_str)
 
-        date_pattern = r"Fecha\s*:\s*(\d{1,2}/[A-Z]{3}/\d{4})"
+        date_pattern = r"Fecha\s*:\s*(\d{1,2}/(?:[A-Z]{3}|\d{1,2})/\d{4})"
         time_pattern = r"Hora\s*:\s*(\d{1,2}:\d{2})"
 
         date_match = re.search(date_pattern, body_html)
@@ -130,7 +131,7 @@ class NubankParser(BaseBankParser):
             amount_str = amount_match.group(1).replace(",", "")
             amount = float(amount_str)
 
-        datetime_obj = self.parse_email_date(date)
+        datetime_obj = parse_email_date(date)
         if datetime_obj is None:
             return None
 
@@ -158,7 +159,7 @@ class NubankParser(BaseBankParser):
             amount_str = amount_match.group(1).replace(",", "")
             amount = float(amount_str)
 
-        datetime_obj = self.parse_email_date(date)
+        datetime_obj = parse_email_date(date)
         if datetime_obj is None:
             return None
 
@@ -174,12 +175,13 @@ class NubankParser(BaseBankParser):
         )
 
     def parse_nubank_datetime(self, datetime_str):
-        """Convert NuBank-specific date format (DD/MMM/YYYY HH:MM) to datetime object.
+        """Convert NuBank-specific date format to datetime object.
 
-        NuBank uses Spanish month abbreviations in uppercase (e.g., 15/ENE/2026).
+        The month is a Spanish abbreviation (15/ENE/2026) or, in newer emails,
+        a number (29/05/2026).
 
         Args:
-            datetime_str: String in format "DD/MMM/YYYY HH:MM"
+            datetime_str: String in format "DD/MMM/YYYY HH:MM" or "DD/MM/YYYY HH:MM"
 
         Returns:
             Parsed datetime object
@@ -191,6 +193,9 @@ class NubankParser(BaseBankParser):
 
         # Split date: day/month/year
         day, month_es, year = date_part.split("/")
+
+        if month_es.isdigit():
+            return datetime.strptime(datetime_str.strip(), "%d/%m/%Y %H:%M")
 
         # Convert Spanish month to English
         month_en = SPANISH_TO_ENGLISH_MONTH.get(month_es.upper())
@@ -205,38 +210,6 @@ class NubankParser(BaseBankParser):
 
         # Now parse safely
         return datetime.strptime(english_datetime_str, "%d/%b/%Y %H:%M")
-
-    def parse_email_date(self, date_str: str) -> datetime | None:
-        """Parse the email Date header into a timezone-naive datetime object.
-
-        Handles common Gmail Date header formats.
-
-        Args:
-            date_str: Raw Date header string from the email
-
-        Returns:
-            Parsed datetime (timezone-naive) or None if parsing fails
-        """
-        date_str = date_str.strip()
-
-        # List of possible format
-        formats = [
-            "%a, %d %b %Y %H:%M:%S %z (%Z)",  # With (UTC)
-            "%a, %d %b %Y %H:%M:%S %z",  # With +0000 but no (UTC)
-            "%a, %d %b %Y %H:%M:%S",  # Naive (no timezone) - fallback
-        ]
-
-        for fmt in formats:
-            try:
-                dt = datetime.strptime(date_str, fmt)
-                if dt.tzinfo is not None:
-                    dt = dt.replace(tzinfo=None)
-                return dt
-            except ValueError:
-                continue
-
-        logger.error("Failed to parse date: %s", date_str)
-        return None
 
     def __str__(self):
         return "NubankParser(SPEI transfers & credit card payments)"

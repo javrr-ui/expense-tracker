@@ -1,16 +1,28 @@
-"""Apply a transaction's signed effect to an account balance once."""
+"""Derive an account balance from its anchor snapshot plus later transactions.
+
+The balance is always recomputed, never nudged, so editing, deleting or
+importing in any order gives the same result.
+
+`account.last_snapshot_at` selects the anchor snapshot. It is not simply the
+newest one: a manual balance always becomes the anchor, while a statement only
+does so when its closing date is not older than the current anchor.
+"""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlmodel import Session
+from sqlmodel import Session, col, desc, select
 
 from constants.account_types import is_liability_type
 from core.services.transaction_kind import infer_kind
+from core.timezone import local_now
 from models.account import Account
 from models.account_type import AccountType
+from models.balance_snapshot import BalanceSnapshot
 from models.transaction import Transaction
+
+INITIAL_BALANCE_NOTE = "Saldo inicial"
 
 
 def _book_amount(tx: Transaction) -> float:
@@ -33,62 +45,74 @@ def signed_amount(tx: Transaction, liability: bool) -> float:
     return -amount
 
 
-def should_apply(tx: Transaction, account: Account) -> bool:
-    if tx.account_id is None or tx.balance_applied:
-        return False
-    if _book_amount(tx) <= 0:
-        return False
+def get_anchor(session: Session, account: Account) -> BalanceSnapshot | None:
+    """Return the snapshot the current balance is based on."""
     if account.last_snapshot_at is None:
+        return None
+    return session.exec(
+        select(BalanceSnapshot)
+        .where(
+            BalanceSnapshot.account_id == account.id,
+            BalanceSnapshot.as_of == account.last_snapshot_at,
+        )
+        .order_by(desc(col(BalanceSnapshot.id)))
+    ).first()
+
+
+def statement_can_anchor(session: Session, account: Account, closing: datetime) -> bool:
+    """Whether a statement closing at `closing` should set the current balance."""
+    if account.last_snapshot_at is None or closing >= account.last_snapshot_at:
         return True
-    if tx.date is None:
-        return False
-    tx_date = tx.date
-    if tx_date.tzinfo is not None:
-        tx_date = tx_date.replace(tzinfo=None)
-    snapshot = account.last_snapshot_at
-    if snapshot.tzinfo is not None:
-        snapshot = snapshot.replace(tzinfo=None)
-    return tx_date > snapshot
+    anchor = get_anchor(session, account)
+    # An account created without a balance: any real statement beats the zero.
+    return anchor is not None and anchor.note == INITIAL_BALANCE_NOTE and anchor.amount == 0
 
 
-def apply_if_needed(session: Session, tx: Transaction) -> bool:
-    """Mutate account.current_balance. Returns True if applied."""
-    if tx.account_id is None or tx.balance_applied:
-        return False
-    account = session.get(Account, tx.account_id)
+def recompute_balance(session: Session, account_id: int | None) -> None:
+    """Set current_balance to the anchor plus every transaction after it."""
+    if account_id is None:
+        return
+    session.flush()
+    account = session.get(Account, account_id)
     if account is None:
-        return False
-    if not should_apply(tx, account):
-        return False
+        return
+    anchor = get_anchor(session, account)
+    if anchor is None:
+        # Legacy account without snapshots: what it shows today is the base.
+        account.last_snapshot_at = local_now()
+        anchor = BalanceSnapshot(
+            account_id=account_id,
+            amount=account.current_balance,
+            as_of=account.last_snapshot_at,
+            source="manual",
+            note=INITIAL_BALANCE_NOTE,
+        )
+        session.add(anchor)
+
     account_type = session.get(AccountType, account.account_type_id)
     liability = is_liability_type(account_type.name) if account_type else False
-    delta = signed_amount(tx, liability)
-    new_balance = account.current_balance + delta
+    # Rows backed by a statement are already part of its closing balance.
+    rows = session.exec(
+        select(Transaction).where(
+            Transaction.account_id == account_id,
+            Transaction.source != "statement",
+            col(Transaction.statement_id).is_(None),
+            (col(Transaction.date) > anchor.as_of) | col(Transaction.balance_applied),
+        )
+    ).all()
+    balance = anchor.amount
+    for tx in rows:
+        counts = tx.date is not None and tx.date.replace(tzinfo=None) > anchor.as_of
+        if counts:
+            balance += signed_amount(tx, liability)
+        if tx.balance_applied != counts:
+            tx.balance_applied = counts
+            session.add(tx)
     if liability:
-        new_balance = max(0.0, new_balance)
-    account.current_balance = round(new_balance, 2)
-    account.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    tx.balance_applied = True
+        balance = max(0.0, balance)
+    balance = round(balance, 2)
+    if account.current_balance != balance:
+        account.current_balance = balance
+        account.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     session.add(account)
-    session.add(tx)
-    return True
-
-
-def reverse_if_applied(session: Session, tx: Transaction) -> None:
-    """Undo a previously applied delta (delete/reassign)."""
-    if not tx.balance_applied or tx.account_id is None:
-        return
-    account = session.get(Account, tx.account_id)
-    if account is None:
-        tx.balance_applied = False
-        return
-    account_type = session.get(AccountType, account.account_type_id)
-    liability = is_liability_type(account_type.name) if account_type else False
-    delta = signed_amount(tx, liability)
-    new_balance = account.current_balance - delta
-    if liability:
-        new_balance = max(0.0, new_balance)
-    account.current_balance = round(new_balance, 2)
-    tx.balance_applied = False
-    session.add(account)
-    session.add(tx)
+    session.flush()

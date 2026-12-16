@@ -12,15 +12,13 @@ It runs as a standalone script and is intended to be executed periodically
 """
 
 import logging
+import threading
 
 from constants.banks import SupportedBanks, bank_emails
-from core.fetch_emails import extract_pdf_attachments, get_message, list_messages, parse_email, save_email_body
 from core.gmail_service import get_gmail_service
-from core.services.statement_service import StatementService
-from core.services.transaction_service import TransactionService
 from core.google_auth import get_credentials
 from core.logging_config import setup_logging
-from core.parsers.parser_helper import ParserHelper
+from core.sync import EmailSync, SyncResult
 from database.database import Database
 
 
@@ -51,66 +49,30 @@ def build_query_for_bank(bank: SupportedBanks) -> str:
     return f"({or_part})"
 
 
-def run_sync():
-    """
-    Run the full expense tracking workflow.
+class SyncInProgressError(RuntimeError):
+    """Another sync is already running."""
 
-    Performs the full workflow:
-    1. Sets up logging
-    2. Authenticates with Gmail
-    3. Searches for emails from supported banks
-    4. Parses each email with the appropriate bank parser
-    5. Saves transactions to the database
 
-    Handles errors gracefully and ensures the database connection is closed.
-    """
-    logger.info("Starting expense tracking process")
+_sync_lock = threading.Lock()
 
-    db = Database()
-    transaction_service = TransactionService(db)
-    statement_service = StatementService(db)
-    creds = get_credentials()
-    service = get_gmail_service(creds)
 
-    query = build_global_query()
-
+def run_sync() -> SyncResult:
+    """Authenticate with Gmail and import the new bank emails."""
+    if not _sync_lock.acquire(blocking=False):
+        raise SyncInProgressError("Ya hay una sincronización en curso")
     try:
-        for msg_meta in list_messages(service, query=query):
-            msg_id = msg_meta["id"]
-
-            msg = get_message(service, msg_id)
-            email_message = parse_email(msg, msg_id)
-
-            save_email_body(email_message, msg_id)
-
-            from_header = email_message.get("from", "")
-            parser = ParserHelper.get_parser_for_email(from_header)
-
-            if parser is None:
-                logger.warning("No parser found for email from: %s", from_header)
-                logger.warning("message_id: %s", msg_id)
-                continue
-
-            transaction = parser.parse(email_message, msg_id)
-            if transaction:
-                transaction_service.save_transaction(transaction)
-
-            if getattr(parser, "bank_name", None) == SupportedBanks.NUBANK:
-                for filename, data in extract_pdf_attachments(msg):
-                    statement_service.ingest_from_email(
-                        email_id=msg_id,
-                        filename=filename,
-                        data=data,
-                        bank_name=SupportedBanks.NUBANK,
-                        subject=email_message.get("subject", ""),
-                    )
-
-        logger.info("Process completed")
+        logger.info("Starting expense tracking process")
+        service = get_gmail_service(get_credentials())
+        db = Database()
+        try:
+            return EmailSync(db, service).run(build_global_query())
+        finally:
+            db.close()
     except Exception as e:
         logger.error("An error occurred: %s", e, exc_info=True)
         raise
     finally:
-        db.close()
+        _sync_lock.release()
 
 
 def main():
