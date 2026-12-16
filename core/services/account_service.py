@@ -21,6 +21,7 @@ from constants.account_types import (
 )
 from constants.banks import BANK_DISPLAY_NAMES, SupportedBanks, bank_display_name
 from constants.payment_frequency import PAYMENT_FREQUENCY_LABELS
+from core.services.balance_delta import INITIAL_BALANCE_NOTE, recompute_balance
 from core.services.payment_schedule import upcoming_payment_dates
 from database.database import Database
 from models.account import (
@@ -155,7 +156,7 @@ class AccountService:
                 amount=data.current_balance,
                 as_of=now,
                 source="manual",
-                note="Saldo inicial",
+                note=INITIAL_BALANCE_NOTE,
             )
             session.add(snapshot)
             session.flush()
@@ -194,6 +195,7 @@ class AccountService:
                 session.flush()
             except IntegrityError as exc:
                 raise ValueError("Ya existe una cuenta con ese nombre o número") from exc
+            recompute_balance(session, account_id)
             return self._detail_from_session(session, account_id)
 
     def set_balance(self, account_id: int, data: BalanceUpdate) -> AccountDetail:
@@ -219,7 +221,7 @@ class AccountService:
                     note=data.note,
                 )
             )
-            session.flush()
+            recompute_balance(session, account_id)
             logger.info(
                 "Balance snapshot [account %s] amount=%s as_of=%s",
                 account_id,

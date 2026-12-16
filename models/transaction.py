@@ -102,6 +102,8 @@ class Transaction(SQLModel, table=True):
     account_id: int | None = Field(default=None, foreign_key="accounts.id")
     source: str = Field(default="email", max_length=16)
     balance_applied: bool = Field(default=False)
+    # Statement whose closing balance already includes this transaction.
+    statement_id: int | None = Field(default=None)
     excluded_from_budget: bool = Field(default=False)
     reimbursable: bool = Field(default=False)
     currency: str = Field(default="MXN", max_length=3)

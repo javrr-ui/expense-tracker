@@ -13,6 +13,7 @@ from constants.account_types import AccountTypeName
 from constants.banks import SupportedBanks
 from core.parsers.statements.base import StatementPasswordError, extract_pdf_text, save_pdf
 from core.parsers.statements.nubank import parse_nu_statement_text
+from core.services.balance_delta import get_anchor, recompute_balance, statement_can_anchor
 from core.services.reconcile import ledger_window, match_score, pair_matches, should_enrich_description
 from core.services.transaction_kind import infer_kind
 from database.database import Database
@@ -175,11 +176,11 @@ class StatementService:
                     led.category_source = stmt.category_source
                     led.category_locked = True
                 led.notes = (led.notes + " · " if led.notes else "") + f"conciliado estado #{statement.id}"
-                stmt.balance_applied = False
+                led.statement_id = statement.id
                 session.add(led)
                 session.delete(stmt)
                 merged += 1
-            session.flush()
+            recompute_balance(session, statement.account_id)
         report = self.reconcile_report(statement_id)
         report["applied"] = True
         report["merged"] = merged
@@ -300,27 +301,59 @@ class StatementService:
         statement.status = "parsed"
 
         if account is not None:
-            if parsed.minimum_payment is not None:
-                account.minimum_payment = parsed.minimum_payment
-            if parsed.due_date is not None:
-                account.due_date_day = parsed.due_date.day
+            if self._is_latest_statement(session, statement):
+                if parsed.minimum_payment is not None:
+                    account.minimum_payment = parsed.minimum_payment
+                if parsed.due_date is not None:
+                    account.due_date_day = parsed.due_date.day
             if parsed.closing_balance is not None:
-                account.current_balance = parsed.closing_balance
-                period_end = parsed.period_end or parsed.due_date or datetime.now().date()
-                account.last_snapshot_at = datetime.combine(period_end, time(23, 59, 59))
-                session.add(
-                    BalanceSnapshot(
-                        account_id=account.id,  # type: ignore[arg-type]
-                        amount=parsed.closing_balance,
-                        as_of=account.last_snapshot_at,
-                        source="statement",
-                        note=f"Estado de cuenta {statement.source_filename or ''}".strip(),
-                        statement_id=statement.id,
-                    )
-                )
+                if parsed.period_end is None:
+                    # Without a closing date the amount cannot be placed in time.
+                    statement.error = "No se detectó el periodo; el saldo no se actualizó"
+                else:
+                    self._record_closing_balance(session, account, statement)
             session.add(account)
 
         self._import_lines(session, statement, parsed.lines)
+        recompute_balance(session, statement.account_id)
+
+    @staticmethod
+    def _is_latest_statement(session, statement: Statement) -> bool:
+        """Old statements must not overwrite the current payment details."""
+        if statement.period_end is None:
+            return False
+        newer = session.exec(
+            select(Statement).where(
+                Statement.account_id == statement.account_id,
+                Statement.id != statement.id,
+                col(Statement.period_end) > statement.period_end,
+            )
+        ).first()
+        return newer is None
+
+    @staticmethod
+    def _record_closing_balance(session, account: Account, statement: Statement) -> None:
+        """Store the closing balance and use it as the base when it is current."""
+        as_of = datetime.combine(statement.period_end, time(23, 59, 59))
+        snapshot = session.exec(
+            select(BalanceSnapshot).where(BalanceSnapshot.statement_id == statement.id)
+        ).first()
+        was_anchor = snapshot is not None and get_anchor(session, account) is snapshot
+        can_anchor = was_anchor or statement_can_anchor(session, account, as_of)
+        if snapshot is None:
+            snapshot = BalanceSnapshot(
+                account_id=account.id,  # type: ignore[arg-type]
+                amount=statement.closing_balance,
+                as_of=as_of,
+                source="statement",
+                note=f"Estado de cuenta {statement.source_filename or ''}".strip(),
+                statement_id=statement.id,
+            )
+        snapshot.amount = statement.closing_balance
+        snapshot.as_of = as_of
+        session.add(snapshot)
+        if can_anchor:
+            account.last_snapshot_at = as_of
 
     def _import_lines(self, session, statement: Statement, lines) -> None:
         account = session.get(Account, statement.account_id)
@@ -373,6 +406,7 @@ class StatementService:
                     matched.description = line.description
                 if line.kind == "payment":
                     matched.kind = "payment"
+                matched.statement_id = statement.id
                 session.add(matched)
                 continue
             tx_type = "income" if line.kind == "income" else "expense"
@@ -387,6 +421,7 @@ class StatementService:
                 account_id=statement.account_id,
                 source="statement",
                 balance_applied=True,
+                statement_id=statement.id,
             )
             tx.kind = infer_kind(tx)
             session.add(tx)
