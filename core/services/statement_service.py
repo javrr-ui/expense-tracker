@@ -166,6 +166,14 @@ class StatementService:
                     led.kind = stmt.kind
                 if stmt.kind == "payment" and led.kind in {None, "purchase", "transfer"}:
                     led.kind = "payment"
+                elif stmt.kind == "purchase" and led.kind == "transfer":
+                    # Keep it as spending: the statement has the real concept.
+                    led.kind = "purchase"
+                if stmt.category_locked and not led.category_locked:
+                    led.category_id = stmt.category_id
+                    led.subcategory_id = stmt.subcategory_id
+                    led.category_source = stmt.category_source
+                    led.category_locked = True
                 led.notes = (led.notes + " · " if led.notes else "") + f"conciliado estado #{statement.id}"
                 stmt.balance_applied = False
                 session.add(led)
