@@ -1,4 +1,4 @@
-"""Balances derive from the anchor snapshot."""
+"""Balances derive from the anchor snapshot; deletions survive a sync."""
 
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -153,3 +153,10 @@ def test_parsing_again_does_not_duplicate_snapshot(env):
     env.statements.parse(statement.id)
     account = env.accounts.get_account(env.id)
     assert (len(account.snapshots), account.current_balance) == (count, 1120)
+
+
+def test_deleted_email_is_not_imported_again(env):
+    env.txs.delete_transaction(env.tx("gone"))
+    assert env.tx("gone") is None
+    assert env.txs.count_transactions() == 0
+    assert env.tx("other") is not None

@@ -21,6 +21,7 @@ from models.account import Account
 from models.account_type import AccountType
 from models.balance_snapshot import BalanceSnapshot
 from models.bank import Bank
+from models.deleted_email import DeletedEmail
 from models.statement import Statement, StatementRead
 from models.transaction import Transaction
 
@@ -378,7 +379,7 @@ class StatementService:
         for index, line in enumerate(lines):
             external = f"stmt:{statement.id}:{index}"
             exists = session.exec(select(Transaction).where(Transaction.email_id == external)).first()
-            if exists:
+            if exists or session.get(DeletedEmail, external) is not None:
                 continue
             candidate = Transaction(
                 bank_id=account.bank_id,

@@ -26,6 +26,7 @@ from models.category_rule import CategoryRule
 from models.statement import Statement
 from models.budget import Budget
 from models.payment_coverage import PaymentCoverage
+from models.deleted_email import DeletedEmail
 from database.migrations import run_migrations
 
 # These imports ensure SQLModel discovers all table definitions
@@ -42,6 +43,7 @@ __all__ = [
     "Statement",
     "Budget",
     "PaymentCoverage",
+    "DeletedEmail",
 ]
 
 

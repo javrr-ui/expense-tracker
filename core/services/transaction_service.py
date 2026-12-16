@@ -16,6 +16,7 @@ from database.database import Database
 from models.account import Account
 from models.bank import Bank
 from models.category import Category
+from models.deleted_email import DeletedEmail
 from models.subcategory import Subcategory
 from models.transaction import Transaction, TransactionCategoryUpdate, TransactionCreate, TransactionUpdate
 
@@ -42,6 +43,9 @@ class TransactionService:
                     select(Transaction).where(Transaction.email_id == email_id)
                 ).first():
                     logger.info("Duplicate email_id skipped: %s", email_id)
+                    return None
+                elif session.get(DeletedEmail, email_id) is not None:
+                    logger.info("Deleted by the user, skipped: %s", email_id)
                     return None
 
                 stmt = select(Bank).where(Bank.name == transaction.bank_name)
@@ -120,6 +124,8 @@ class TransactionService:
             if tx is None:
                 raise LookupError("Transaction not found")
             account_id = tx.account_id
+            if not tx.email_id.startswith("manual:"):
+                session.merge(DeletedEmail(email_id=tx.email_id))
             session.delete(tx)
             recompute_balance(session, account_id)
 
