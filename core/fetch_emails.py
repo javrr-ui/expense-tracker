@@ -21,7 +21,7 @@ def list_messages(service, query: str = " ", page_token: str | None = None):
             service.users()
             .messages()
             .list(userId="me", q=query, maxResults=500, pageToken=page_token)
-            .execute()
+            .execute(num_retries=3)
         )
 
         messages = response.get("messages", [])
@@ -34,7 +34,7 @@ def list_messages(service, query: str = " ", page_token: str | None = None):
 
 def get_message(service, msg_id):
     """Retrieve a full email mesage in raw format and parse it into an email.message object."""
-    msg = service.users().messages().get(userId="me", id=msg_id, format="raw").execute()
+    msg = service.users().messages().get(userId="me", id=msg_id, format="raw").execute(num_retries=3)
     msg_raw = base64.urlsafe_b64decode(msg["raw"])
     email_msg = email.message_from_bytes(msg_raw)
     return email_msg
