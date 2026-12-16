@@ -22,14 +22,9 @@ from unidecode import unidecode
 from constants.banks import SupportedBanks
 from models.transaction import TransactionCreate
 
-from core.parsers.base_parser import BaseBankParser
+from core.parsers.base_parser import BaseBankParser, plain_text
 
 logger = logging.getLogger("expense_tracker")
-
-
-def _plain_text(body: str) -> str:
-    """Strip tags, entities and repeated whitespace from an email body."""
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", body))).strip()
 
 
 def _to_amount(value: str) -> float:
@@ -81,7 +76,7 @@ class HeyBancoParser(BaseBankParser):
         amount = 0.0
         description = ""
         datetime_obj = None
-        plain = _plain_text(text)
+        plain = plain_text(text)
 
         amount_match = re.search(
             r"Cantidad\s*<br\s*/?>\s*<span\b[^>]*>([0-9]+(?:\.[0-9]+)?)</span>", text
@@ -316,7 +311,7 @@ class HeyBancoParser(BaseBankParser):
         description = ""
         datetime_obj = None
         transaction_type = ""
-        plain = _plain_text(text)
+        plain = plain_text(text)
 
         if self.is_transaction_not_valid_or_email_not_supported(plain):
             return None

@@ -1,4 +1,4 @@
-"""Recover Hey Banco and Nu transactions saved without amount or date.
+"""Recover Hey Banco, Nu and Banorte transactions saved without amount or date.
 
 Re-reads the emails kept in data/ with the current parsers. Only rows with a
 zero amount or a missing date are touched. Dry run unless --apply is given;
@@ -25,6 +25,7 @@ if str(_ROOT) not in sys.path:
 from sqlmodel import col, select
 
 from constants.banks import SupportedBanks
+from core.parsers.banorte import BanorteParser
 from core.parsers.hey_banco import HeyBancoParser
 from core.parsers.nubank import NubankParser
 from core.services.balance_delta import recompute_balance
@@ -49,6 +50,8 @@ def load_body(email_id: str) -> str | None:
 
 def guess_subject(bank: str, body: str) -> str:
     """Saved bodies have no subject, so recover it from the template text."""
+    if bank == SupportedBanks.BANORTE:
+        return BanorteParser.SPEI_OUTGOING
     if bank == SupportedBanks.NUBANK:
         if "transferencia fue realizada" in body:
             return NubankParser.SPEI_OUTGOING_SUBJECT
@@ -81,6 +84,7 @@ def reparse(apply: bool) -> None:
     parsers = {
         SupportedBanks.HEY_BANCO: HeyBancoParser(),
         SupportedBanks.NUBANK: NubankParser(),
+        SupportedBanks.BANORTE: BanorteParser(),
     }
     db = Database(f"sqlite:///{DB_FILE.as_posix()}")
     categorizer = Categorizer()

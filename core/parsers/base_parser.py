@@ -5,10 +5,17 @@ for creating bank-specific parsers. It includes an abstract method for parsing
 emails and a helper method for decoding email subjects.
 """
 
+import html
+import re
 from abc import ABC, abstractmethod
 from email.header import decode_header
 
 from models.transaction import TransactionCreate
+
+
+def plain_text(body: str) -> str:
+    """Strip tags, entities and repeated whitespace from an email body."""
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", body))).strip()
 
 
 class BaseBankParser(ABC):
